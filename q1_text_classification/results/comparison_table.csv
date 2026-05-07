@@ -1,0 +1,4 @@
+Model,Accuracy,Macro-F1,Train Time
+TF-IDF + LR,0.877,0.877,0.1s
+BiLSTM,0.641,0.637,44.6s
+DistilBERT,0.898,0.898,6.3min

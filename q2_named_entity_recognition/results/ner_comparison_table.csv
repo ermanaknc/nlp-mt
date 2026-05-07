@@ -1,0 +1,3 @@
+Model,Precision,Recall,F1,Train Time (s)
+CRF,0.7484,0.6776,0.7112,1.56
+BERT,0.8523,0.8821,0.867,130.96
