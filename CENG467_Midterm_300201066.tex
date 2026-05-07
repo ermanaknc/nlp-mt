@@ -1,0 +1,678 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{parskip}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{titlesec}
+\usepackage{xcolor}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue,
+    citecolor=blue
+}
+
+\titleformat{\section}{\large\bfseries}{Question \thesection.}{0.5em}{}[\titlerule]
+\titlespacing{\section}{0pt}{1.5em}{0.8em}
+
+\title{\textbf{CENG 467 -- Natural Language Understanding and Generation}\\
+\large Take-Home Midterm Examination}
+\author{Erman Akıncı \\ Student ID: 300201066}
+\date{May 2026}
+
+\begin{document}
+
+\maketitle
+
+\tableofcontents
+\newpage
+
+% ═══════════════════════════════════════════════════════════════
+\section{Representation Learning in Text Classification}
+% ═══════════════════════════════════════════════════════════════
+
+\subsection{Dataset}
+
+The IMDb Large Movie Review dataset is used for binary sentiment classification
+(positive vs.\ negative). A stratified subsample of \textbf{5,000 training} and
+\textbf{1,000 test} examples is drawn (50\% positive, 50\% negative in both splits,
+random seed~=~42).
+
+\subsection{Preprocessing and Tokenization}
+
+All reviews undergo lowercase conversion, HTML tag removal, punctuation removal,
+and whitespace normalization. Two tokenization strategies are compared.
+
+\textbf{NLTK Word Tokenizer with Stopword Removal} is used for the TF-IDF pipeline.
+Mean token count per review is 123 tokens. Stopword removal helps TF-IDF by
+eliminating high-frequency, non-discriminative words (e.g.\ ``the'', ``is''),
+but would harm sequence models by destroying negation signals (e.g.\ removing
+``not'' from ``not bad'').
+
+\textbf{DistilBERT WordPiece Tokenizer} (\texttt{distilbert-base-uncased},
+\texttt{max\_length=256}) is used for the BERT pipeline. Mean non-padding token
+count is 189 tokens. Unknown words are decomposed into known sub-word pieces
+(e.g.\ ``unbelievably'' $\rightarrow$ [``un'', ``\#\#believe'', ``\#\#ably'']),
+ensuring no word is truly unknown. BiLSTM receives cleaned raw text and builds
+its own vocabulary (frequency~$\geq 2$) to preserve sequence structure.
+
+\subsection{Models}
+
+\textbf{TF-IDF + Logistic Regression (Sparse).}
+\texttt{TfidfVectorizer} with \texttt{max\_features=20,000}, \texttt{ngram\_range=(1,2)},
+and \texttt{sublinear\_tf=True}. A typical review activates fewer than 200 of the
+20,000 dimensions ($>$99\% zeros). Logistic Regression (\texttt{C=1.0},
+\texttt{class\_weight=`balanced'}) is fully interpretable: each feature has a
+single coefficient representing its global contribution to the prediction.
+
+\textbf{BiLSTM (Dense).}
+Vocabulary size $\approx$15,000 + \texttt{<PAD>}/\texttt{<UNK>}. Architecture:
+$\text{Embedding}(V, 128) \to \text{BiLSTM}(128\to256, \text{layers}=2,
+\text{dropout}=0.3) \to \text{Dropout}(0.5) \to \text{Linear}(512\to2)$.
+Trained for 5 epochs, Adam ($\text{lr}=10^{-3}$), random embeddings.
+
+\textbf{DistilBERT (Contextual).}
+\texttt{distilbert-base-uncased} fine-tuned for 3 epochs, $\text{lr}=2\times10^{-5}$,
+batch size 16, \texttt{load\_best\_model\_at\_end=True}.
+Each token receives a different embedding depending on surrounding context —
+``bank'' in ``river bank'' vs.\ ``bank account'' produces different vectors via
+multi-head self-attention.
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering
+\caption{Model comparison on IMDb (1,000 test samples).}
+\label{tab:q1_results}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Model} & \textbf{Accuracy} & \textbf{Macro-F1} & \textbf{Errors} \\
+\midrule
+TF-IDF + LR  & 0.877 & 0.877 & 123 \\
+BiLSTM       & 0.641 & 0.637 & 359 \\
+DistilBERT   & \textbf{0.898} & \textbf{0.898} & \textbf{102} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+DistilBERT achieves the highest accuracy (89.8\%). Notably, TF-IDF + LR (87.7\%)
+outperforms BiLSTM (64.1\%) — an unexpected result discussed below.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.32\textwidth]{figures/tfidf_cm.png}
+\includegraphics[width=0.32\textwidth]{figures/bilstm_cm.png}
+\includegraphics[width=0.32\textwidth]{figures/bert_cm.png}
+\caption{Confusion matrices for TF-IDF + LR, BiLSTM, and DistilBERT (left to right).}
+\label{fig:q1_cm}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{figures/bilstm_curves.png}
+\includegraphics[width=0.48\textwidth]{figures/tfidf_top_features.png}
+\caption{Left: BiLSTM training loss and validation accuracy per epoch. Right: Top TF-IDF feature weights for positive and negative sentiment classes.}
+\label{fig:q1_curves}
+\end{figure}
+
+\subsection{Error Analysis}
+
+Five misclassified examples were examined per model.
+
+\textbf{TF-IDF + LR (123 errors)} — dominant failure modes: \textit{mixed sentiment}
+(positive words in the first half dominate the TF-IDF score while a negative turn
+after ``however'' is missed) and \textit{emotion vs.\ sentiment confusion}
+(``saddest'' and ``painful'' carry negative TF-IDF weights even when the reviewer
+is praising a film's emotional depth).
+
+\textbf{BiLSTM (359 errors)} — dominant failure modes: \textit{lexical bias}
+(latches onto the most prominent sentiment word, e.g.\ ``great'' in ``great short
+comedies... others don't quite make it'') and \textit{contrast blindness}
+(``I love Ellen Barkin... but I have to boo this movie'' predicted Positive).
+
+\textbf{DistilBERT (102 errors)} — hardest cases: \textit{sarcasm}
+(``amazing movie... but mediocre director... totally ruined his reputation''
+predicted Negative), and \textit{domain-specific vocabulary} where no clear
+sentiment words appear.
+
+\subsection{Discussion}
+
+The BiLSTM underperforming TF-IDF is attributable to the interaction between
+model complexity and dataset size. With only 5,000 samples, the embedding layer's
+randomly initialised parameters cannot converge. Training loss dropped to 0.26
+while validation accuracy plateaued at 0.64 — clear overfitting. TF-IDF + LR,
+by contrast, relies on count statistics and a 20,000-weight linear model, which
+regularises naturally at this data scale. Rare but informative words (actor names,
+genre terms) receive a \textit{high} IDF score in TF-IDF, while BiLSTM collapses
+them to \texttt{<UNK>}.
+
+\begin{table}[H]
+\centering
+\caption{Trade-off summary across representation strategies.}
+\label{tab:q1_tradeoff}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Dimension} & \textbf{TF-IDF + LR} & \textbf{BiLSTM} & \textbf{DistilBERT} \\
+\midrule
+Interpretability      & High     & Low      & Very low \\
+Handles negation      & Poor     & Poor     & Good \\
+Pre-trained knowledge & None     & None     & Yes \\
+Sensitive to data size & Low     & High     & Low \\
+Hardware requirement  & CPU only & GPU rec. & GPU required \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Key takeaway:} In low-data regimes ($<\!\sim$20K samples) without
+pre-trained embeddings, a well-tuned TF-IDF + LR pipeline can easily outperform
+BiLSTM. For small datasets, pre-trained transformer models are strongly preferred
+over training neural networks from scratch.
+
+% ═══════════════════════════════════════════════════════════════
+\section{Named Entity Recognition}
+% ═══════════════════════════════════════════════════════════════
+
+\subsection{Dataset}
+
+The CoNLL-2003 dataset is used: tokenized English newswire sentences annotated
+with BIO named entity labels. Subsets of 3,000 train / 800 validation / 800 test
+sentences are used. Approximately 83\% of tokens are labeled \texttt{O}, making
+entity-level Precision, Recall, and F1 the appropriate evaluation metrics — a
+model that labels every token \texttt{O} would achieve $>$90\% accuracy but zero F1.
+
+\begin{table}[H]
+\centering
+\caption{BIO label set (CoNLL-2003).}
+\label{tab:bio}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Label} & \textbf{Meaning} \\
+\midrule
+O & Outside any named entity \\
+B-/I-PER & Person entity \\
+B-/I-ORG & Organisation entity \\
+B-/I-LOC & Location entity \\
+B-/I-MISC & Miscellaneous entity \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Token-Label Alignment}
+
+For CRF, alignment is direct: each token maps to exactly one BIO label.
+For BERT, WordPiece may split one word into multiple sub-words. The gold label is
+assigned to the \textit{first} sub-word; all subsequent sub-words receive $-100$,
+which PyTorch's \texttt{CrossEntropyLoss} ignores. For example:
+$\texttt{Washingtonian} \to [\texttt{Washington}, \texttt{\#\#ian}] \to
+[\texttt{B-LOC},\; -100]$.
+
+\subsection{Models}
+
+\textbf{CRF.} Trained with L-BFGS (\texttt{c1=c2=0.1}, \texttt{max\_iterations=100}).
+Features per token: lowercased word form, last 2 and 3 characters (suffix),
+\texttt{isupper}/\texttt{istitle}/\texttt{isdigit} flags, BOS/EOS markers,
+and previous/next word context. Capitalisation is a particularly strong signal
+for English NER.
+
+\textbf{BERT Token Classification.} \texttt{bert-base-cased} fine-tuned with
+\texttt{AutoModelForTokenClassification} (\texttt{num\_labels=9}), 3 epochs,
+$\text{lr}=2\times10^{-5}$, batch size 16, \texttt{load\_best\_model\_at\_end=True},
+\texttt{metric\_for\_best\_model=`eval\_f1'}, seed = 42. The \textit{cased} variant
+is chosen because capitalisation is an important NER signal.
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering
+\caption{Overall NER results on the 800-sentence test split.}
+\label{tab:q2_results}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Model} & \textbf{Precision} & \textbf{Recall} & \textbf{F1} \\
+\midrule
+CRF  & 0.748 & 0.678 & 0.711 \\
+BERT & \textbf{0.852} & \textbf{0.882} & \textbf{0.867} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Per-entity F1 on the test split.}
+\label{tab:q2_per_entity}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Entity} & \textbf{CRF F1} & \textbf{CRF Recall} & \textbf{BERT F1} & \textbf{BERT Recall} \\
+\midrule
+PER  & 0.798 & 0.802 & \textbf{0.949} & 0.939 \\
+LOC  & 0.742 & 0.714 & \textbf{0.889} & 0.902 \\
+ORG  & 0.586 & 0.512 & \textbf{0.845} & 0.865 \\
+MISC & \textbf{0.677} & 0.667 & 0.661 & 0.718 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+BERT outperforms CRF on PER, LOC, and ORG by large margins. The most notable
+improvement is on ORG (+0.259), where diverse surface forms challenge handcrafted
+features. The single exception is MISC, where CRF achieves a marginally higher F1
+(0.677 vs.\ 0.661) — this difference is small and likely not statistically
+significant given the limited test size.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{figures/ner_overall_comparison.png}
+\includegraphics[width=0.48\textwidth]{figures/ner_entity_f1_comparison.png}
+\caption{Left: Overall Precision, Recall, F1 for CRF vs.\ BERT. Right: Per-entity F1 comparison.}
+\label{fig:q2_ner}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.5\textwidth]{figures/crf_class_distribution.png}
+\caption{BIO label distribution in the CoNLL-2003 training split. The O tag dominates (~83\%), reflecting the natural sparsity of named entities in newswire text.}
+\label{fig:q2_dist}
+\end{figure}
+
+\subsection{Error Analysis}
+
+Five BERT misclassifications were examined. Two dominant error types emerged:
+
+\textbf{Type confusion:} ``Wycombe'' predicted as B-LOC instead of B-ORG (it is
+both a football club and a place in England). City names used as team names
+(e.g.\ sports franchises) are systematically misclassified as LOC.
+
+\textbf{Boundary errors:} BERT correctly identifies the first token of a
+multi-token organisation but fails to continue the span with I-ORG. Conversely,
+``TORONTO WESTERN CONFERENCE'' causes BERT to incorrectly extend the span to
+include ``WESTERN CONFERENCE''.
+
+\textbf{False positive:} ``Pro-Moscow'' is not annotated as an entity in CoNLL-2003,
+but BERT treats it as MISC due to its capitalised component.
+
+\subsection{Discussion}
+
+BERT encodes each token using multi-head self-attention over the full sentence,
+allowing it to disambiguate entities such as ``Bristol'' (city vs.\ football club)
+from surrounding words like ``City'' or ``FC''. CRF can only observe a fixed local
+window of handcrafted features. Despite this, CRF achieves a reasonable F1 of 0.711:
+capitalisation and suffix patterns are highly effective for English NER.
+The $-100$ masking strategy is essential — assigning gold labels to all sub-word
+tokens would inflate entity counts during evaluation and produce misleading metrics.
+
+% ═══════════════════════════════════════════════════════════════
+\section{Text Summarization}
+% ═══════════════════════════════════════════════════════════════
+
+\subsection{Dataset and Methods}
+
+The CNN/DailyMail dataset (test split, first 500 examples) is used. Each example
+contains a long news article (\texttt{article}) and a reference summary
+(\texttt{highlights}). Only leading/trailing whitespace is stripped; no lowercasing
+or stopword removal is applied.
+
+\textbf{TextRank (Extractive).} Implemented with \texttt{sumy} (\texttt{TextRankSummarizer},
+3 sentences). Each sentence is a graph node; edge weights are TF-IDF cosine similarities.
+PageRank ranks sentences by importance; the top 3 are selected in original order.
+Sentences are copied verbatim from the source.
+
+\textbf{BART (Abstractive).} \texttt{facebook/bart-large-cnn} — a pretrained
+encoder-decoder transformer fine-tuned on CNN/DailyMail. Used off-the-shelf
+without additional fine-tuning (\texttt{max\_new\_tokens=150}, \texttt{min\_length=40},
+\texttt{do\_sample=False}, batch size 8).
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering
+\caption{Summarization results on 500 CNN/DailyMail test examples.}
+\label{tab:q3_results}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Method} & \textbf{R-1} & \textbf{R-2} & \textbf{R-L} & \textbf{BLEU} & \textbf{METEOR} & \textbf{BERTScore} \\
+\midrule
+TextRank & 0.2256 & 0.0677 & 0.1511 & 0.0268 & 0.2175 & 0.8472 \\
+BART     & \textbf{0.3567} & \textbf{0.1515} & \textbf{0.2627} & \textbf{0.0866} & \textbf{0.2577} & \textbf{0.8742} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+BART outperforms TextRank across all six metrics. Notably, BART's ROUGE-1
+(0.3567) exceeds TextRank's (0.2256) even though extractive methods are
+generally expected to benefit from ROUGE's lexical overlap bias — this is
+attributable to \texttt{bart-large-cnn} being fine-tuned on the same benchmark.
+
+\subsection{Qualitative Analysis}
+
+\textbf{Example 1 (Palestinian Authority / ICC).}
+TextRank selected sentences containing direct legal quotes — factually faithful
+but verbose. BART produced: \textit{``The Palestinian Authority becomes the 123rd
+member of the International Criminal Court. The move gives the court jurisdiction
+over alleged crimes in Palestinian territories. Israel and the United States opposed
+the Palestinians' efforts to join the body.''} — compact and closely matching the
+reference in structure.
+
+\textbf{Example 2 (Survival Dog).}
+BART introduced the dog's name and specific injuries from different parts of
+the article: \textit{``Theia, a one-year-old bully breed mix, was hit by a car
+and buried in a field. Four days after her apparent death, the dog managed to
+stagger to a nearby farm.''} No hallucination was observed.
+
+\textbf{Example 3 (Mohammad Javad Zarif).}
+TextRank selected informationally dense but contextually peripheral sentences
+about Zarif's biography rather than the main topic. BART correctly identified
+the framing of the article but ended with a forward-reference sentence lacking
+closure — a minor fluency limitation.
+
+\subsection{Discussion}
+
+\textbf{ROUGE bias:} ROUGE penalises abstractive models that rephrase correctly
+because it measures surface n-gram overlap. In this experiment, fine-tuning on the
+same benchmark overcomes this bias for BART.
+
+\textbf{Hallucination risk:} BART can produce plausible but factually incorrect
+details. No obvious hallucinations were observed in the qualitative examples,
+but automated faithfulness metrics (e.g.\ FactCC) would be required for
+large-scale verification.
+
+\textbf{When to prefer each:} TextRank when faithfulness and transparency are
+critical (legal, medical, financial) or compute is limited. BART when fluency,
+compactness, or cross-sentence information fusion is required.
+
+\textbf{Best metric for human judgment:} BERTScore — it compares contextual
+embeddings rather than surface tokens, capturing paraphrase equivalence that
+ROUGE and BLEU miss. METEOR partially accounts for synonyms via WordNet;
+BLEU was designed for translation and consistently underrates summarization quality.
+
+% ═══════════════════════════════════════════════════════════════
+\section{Machine Translation}
+% ═══════════════════════════════════════════════════════════════
+
+\subsection{Dataset and Preprocessing}
+
+The Multi30k dataset (English-to-German, 29,000 train / 1,014 val / 1,000 test
+sentence pairs) is used.
+
+\textbf{Seq2Seq preprocessing:} lowercase, punctuation separation, whitespace
+normalisation, whitespace tokenisation. Vocabulary built from training split only
+(minimum frequency~2) with special tokens \texttt{<pad>}, \texttt{<sos>},
+\texttt{<eos>}, \texttt{<unk>}. Sequences truncated/padded to 40 tokens.
+Source vocabulary: 5,898 tokens; target (DE): 7,882 tokens. The larger German
+vocabulary reflects morphological richness — a single root can produce many
+distinct surface forms.
+
+\textbf{MarianMT:} model's own BPE subword tokeniser used without manual
+preprocessing.
+
+\subsection{Models}
+
+\textbf{Seq2Seq + Bahdanau Attention.} Bidirectional GRU encoder, GRU decoder
+with additive attention. Configuration: embedding dim 256, hidden dim 512,
+dropout 0.5, 24M parameters, Adam ($\text{lr}=0.001$), 10 epochs, batch size 128,
+teacher forcing ratio 0.5. Best checkpoint at epoch 4 (min validation loss).
+
+\textbf{MarianMT (Pretrained Transformer).} \texttt{Helsinki-NLP/opus-mt-en-de},
+pretrained on large-scale English-German parallel corpora. Zero-shot inference.
+Multi-head self-attention gives every token $O(1)$-step access to every other token.
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering
+\caption{Translation results on 1,000 Multi30k test sentences (0--100 scale).}
+\label{tab:q4_results}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Model} & \textbf{BLEU} & \textbf{METEOR} & \textbf{ChrF} & \textbf{BERTScore} \\
+\midrule
+Seq2Seq + Attention  & 4.64  & 47.85 & 42.16 & 76.36 \\
+MarianMT (zero-shot) & \textbf{36.24} & \textbf{59.19} & \textbf{64.25} & \textbf{89.66} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+MarianMT outperforms Seq2Seq by large margins. The BLEU gap (+31.6) reflects
+substantially higher n-gram overlap. The ChrF gap (+22.1) shows better handling
+of German morphology and compound words at the character level.
+
+\subsection{Qualitative Analysis}
+
+\begin{table}[H]
+\centering
+\caption{Translation examples.}
+\label{tab:q4_examples}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\multicolumn{2}{@{}l@{}}{\textbf{Example 1 — Rare word / lexical confusion}} \\
+\midrule
+Source     & A man in an orange hat starring at something. \\
+Reference  & Ein Mann mit einem orangefarbenen Hut, der etwas anstarrt. \\
+Seq2Seq    & ein mann in \textit{orangefarbener jacke} etwas etwas etwas etwas . \\
+MarianMT   & Ein Mann in einem orangenen Hut, der mit etwas zu tun hat. \\
+\midrule
+\multicolumn{2}{@{}l@{}}{\textbf{Example 2 — Simple sentence}} \\
+\midrule
+Source     & People sit inside a train. \\
+Reference  & Leute sitzen in einem Zug. \\
+Seq2Seq    & leute sitzen in einem zug . \\
+MarianMT   & Die Leute sitzen in einem Zug. \\
+\midrule
+\multicolumn{2}{@{}l@{}}{\textbf{Example 3 — Unknown token / long-range dependency}} \\
+\midrule
+Source     & A young boy in a soccer uniform crying into his palms. \\
+Reference  & Ein kleiner Junge im Fußballdress hält die Hände vors Gesicht und weint. \\
+Seq2Seq    & ein kleiner junge in einer fußballdress hebt in seiner \texttt{<unk>} . \\
+MarianMT   & Ein kleiner Junge in einer Fußballuniform, der in seine Handflächen weint. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Example 1: Seq2Seq translates ``hat'' (headwear) as \textit{jacke} (jacket) —
+the English noun ``hat'' coincides with the German verb \textit{haben}, and the
+model defaults to the more frequent German form. Repetitive \textit{etwas etwas}
+reflects attention collapse in GRU decoders on unfamiliar content.
+Example 3: ``palms'' falls below the frequency threshold and maps to
+\texttt{<unk>}; MarianMT's BPE decomposes it into known subpieces and produces
+\textit{Handflächen} correctly.
+
+\subsection{Discussion}
+
+\textbf{Metric comparison:} BLEU counts n-gram precision strictly, penalising
+any morphological mismatch. METEOR additionally rewards stemming and WordNet
+synonymy, making it more forgiving for valid inflected forms. ChrF operates at
+the character level, giving partial credit to morphological variants — particularly
+useful for German, where \textit{Hut} vs.\ \textit{Hutes} would score zero under
+BLEU but positive under ChrF. BERTScore captures semantic equivalence in
+contextual embedding space, independent of surface form.
+
+\textbf{Architecture trade-offs:} Seq2Seq processes sequences recurrently;
+information from distant tokens must propagate step-by-step through the GRU hidden
+state. Even with Bahdanau attention, performance degrades on longer sentences.
+MarianMT's self-attention gives every token direct access to every other token,
+eliminating the recurrent bottleneck. Its BPE vocabulary eliminates unknown tokens.
+
+% ═══════════════════════════════════════════════════════════════
+\section{Language Modeling}
+% ═══════════════════════════════════════════════════════════════
+
+\subsection{Dataset and Preprocessing}
+
+The WikiText-2 dataset (word-level, Wikipedia articles) is used across all three
+splits. Preprocessing applied identically to both models: lowercase, remove empty
+lines and section markers (\texttt{=}), whitespace tokenisation. Vocabulary of the
+10,000 most frequent training tokens; out-of-vocabulary words mapped to
+\texttt{<unk>}. Final vocabulary size: 10,002 (including \texttt{<unk>} and
+\texttt{<eos>}).
+
+\subsection{Models}
+
+\textbf{Trigram N-gram.} Estimates $P(w_i \mid w_{i-2}, w_{i-1})$ with
+add-$k$ smoothing ($k=0.1$):
+\[
+P(w \mid \text{ctx}) = \frac{\text{count}(\text{ctx}, w) + k}
+                             {\text{count}(\text{ctx}) + k\,|V|}
+\]
+
+\textbf{LSTM Language Model.} Embedding dim 128, hidden dim 256, 2 layers,
+dropout 0.3, sequence length 35, batch size 64, Adam ($\text{lr}=0.001$),
+gradient clipping 0.5, 20 epochs. Perplexity: $\exp(\text{loss})$.
+Best checkpoint saved at minimum validation loss.
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering
+\caption{Language modeling results on WikiText-2.}
+\label{tab:q5_results}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Model} & \textbf{Val PPL} & \textbf{Test PPL} \\
+\midrule
+Trigram (N-gram) & 1460.93 & 1343.77 \\
+LSTM             & \textbf{97.43}   & \textbf{90.72}   \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The LSTM outperforms the trigram model by $14.8\times$ in test perplexity.
+Validation loss decreased consistently across all 20 epochs without plateauing,
+indicating no overfitting within this training budget — further training would
+likely continue improving perplexity.
+
+\subsection{Generated Text Samples}
+
+\begin{table}[H]
+\centering
+\caption{Generated text for three prompts (30 tokens each).}
+\label{tab:q5_gen}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Prompt} & \textbf{Model} & \textbf{Generated Text} \\
+\midrule
+\multirow{2}{*}{\textit{``the first''}}
+ & Trigram & the first recorded worthing disagreed overcome fruit fruit sea kiss answer puppets home rushes deadly concrete\ldots \\
+ & LSTM    & the first appearance of the academy in the city , and a routine score in mogadishu will \texttt{<unk>} to the \texttt{<unk>} . \\
+\addlinespace
+\multirow{2}{*}{\textit{``in the''}}
+ & Trigram & in the hot tournament federer converting backup clinical designation word tucker agriculture spanish bombing\ldots \\
+ & LSTM    & in the documentary was declared in the 19th century , while the pope was more merit by \texttt{<unk>}\ldots \\
+\addlinespace
+\multirow{2}{*}{\textit{``he was''}}
+ & Trigram & he was ordered perry 1867 sung grow atlético draw shipbuilding michael tbsa quantities\ldots \\
+ & LSTM    & he was a training deal to complete the united states , and the latter 's \texttt{<unk>} won a \texttt{<unk>} award . \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Discussion}
+
+\textbf{Why LSTM outperforms N-gram.}
+The LSTM maintains a gated hidden state that carries contextual information
+across many tokens. The trigram model conditions each prediction on only two
+preceding words, fundamentally limiting sentence-level structure. With a 10,002-token
+vocabulary, the number of possible trigram contexts is $\approx 10^8$;
+WikiText-2's training corpus covers only a small fraction, so the vast majority
+of trigrams are unseen. Add-$k$ smoothing assigns uniform small probability to
+all unseen trigrams regardless of semantic relatedness — producing no
+generalisation signal.
+
+\textbf{Fluency comparison.}
+Trigram outputs are locally incoherent: ``fruit fruit sea kiss answer puppets''
+shows no topic consistency. LSTM outputs exhibit recognisable English grammar
+and sustained topic context: ``the first appearance of the academy in the city.''
+Frequent \texttt{<unk>} tokens arise from vocabulary coverage limits — the LSTM
+correctly predicts that a content word should appear but cannot identify which.
+Subword tokenisation would eliminate this limitation.
+
+% ═══════════════════════════════════════════════════════════════
+\section*{Conclusion}
+% ═══════════════════════════════════════════════════════════════
+
+Across all five tasks, pre-trained transformer models consistently achieved the
+strongest performance. DistilBERT and BERT outperformed classical and recurrent
+baselines in classification and NER; BART produced higher-quality summaries than
+TextRank; MarianMT substantially outperformed a Seq2Seq model trained from scratch;
+and the LSTM outperformed the trigram baseline in language modeling. Classical models
+(TF-IDF, CRF, TextRank, N-gram) remained useful as interpretable baselines and
+clearly revealed the strengths and limitations of neural approaches. A recurring
+theme across all experiments is that model complexity must be matched to available
+data: BiLSTM underperformed TF-IDF on 5,000 samples, and Seq2Seq fell far behind
+MarianMT when trained from scratch on 29,000 sentence pairs.
+
+\vspace{1em}
+\noindent\textbf{Repository:} \url{https://github.com/ermanaknc/nlp-mt}
+
+\noindent\textbf{Environment:} Python 3.10, PyTorch, HuggingFace Transformers,
+scikit-learn, sacrebleu, bert-score, nltk, sumy. All random seeds fixed at 42.
+
+\begin{thebibliography}{99}
+
+\bibitem{imdb}
+Maas, A.~L., Daly, R.~E., Pham, P.~T., Huang, D., Ng, A.~Y., and Potts, C. (2011).
+Learning word vectors for sentiment analysis.
+\textit{Proceedings of ACL}, pages 142--150.
+
+\bibitem{conll2003}
+Tjong Kim Sang, E.~F. and De Meulder, F. (2003).
+Introduction to the CoNLL-2003 shared task: Language-independent named entity recognition.
+\textit{Proceedings of CoNLL}, pages 142--147.
+
+\bibitem{bert}
+Devlin, J., Chang, M.-W., Lee, K., and Toutanova, K. (2019).
+BERT: Pre-training of deep bidirectional transformers for language understanding.
+\textit{Proceedings of NAACL}, pages 4171--4186.
+
+\bibitem{distilbert}
+Sanh, V., Debut, L., Chaumond, J., and Wolf, T. (2019).
+DistilBERT, a distilled version of BERT: smaller, faster, cheaper and lighter.
+\textit{arXiv preprint arXiv:1910.01108}.
+
+\bibitem{cnndm}
+Hermann, K.~M., Ko\v{c}isk\'{y}, T., Grefenstette, E., Espeholt, L., Kay, W., Suleyman, M., and Blunsom, P. (2015).
+Teaching machines to read and comprehend.
+\textit{Advances in Neural Information Processing Systems (NeurIPS)}, pages 1693--1701.
+
+\bibitem{textrank}
+Mihalcea, R. and Tarau, P. (2004).
+TextRank: Bringing order into texts.
+\textit{Proceedings of EMNLP}, pages 404--411.
+
+\bibitem{bart}
+Lewis, M., Liu, Y., Goyal, N., Ghazvininejad, M., Mohamed, A., Levy, O., Stoyanov, V., and Zettlemoyer, L. (2020).
+BART: Denoising sequence-to-sequence pre-training for natural language generation, translation, and comprehension.
+\textit{Proceedings of ACL}, pages 7871--7880.
+
+\bibitem{multi30k}
+Elliott, D., Frank, S., Sima'an, K., and Specia, L. (2016).
+Multi30K: Multilingual English-German image descriptions.
+\textit{Proceedings of the 5th Workshop on Vision and Language}, pages 70--74.
+
+\bibitem{bahdanau}
+Bahdanau, D., Cho, K., and Bengio, Y. (2015).
+Neural machine translation by jointly learning to align and translate.
+\textit{Proceedings of ICLR}.
+
+\bibitem{marianmt}
+Tiedemann, J. and Thottingal, S. (2020).
+OPUS-MT -- Building open translation services for the world.
+\textit{Proceedings of EAMT}.
+
+\bibitem{wikitext2}
+Merity, S., Xiong, C., Bradbury, J., and Socher, R. (2017).
+Pointer sentinel mixture models.
+\textit{Proceedings of ICLR}.
+
+\end{thebibliography}
+
+\end{document}
